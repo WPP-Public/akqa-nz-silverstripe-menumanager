@@ -17,6 +17,7 @@ use SilverStripe\Control\Director;
 use SilverStripe\ORM\CMSPreviewable;
 use SilverStripe\ORM\DataObject;
 use SilverStripe\ORM\DB;
+use SilverStripe\Core\Validation\ValidationException;
 use SilverStripe\Core\Validation\ValidationResult;
 use SilverStripe\ORM\HasManyList;
 use SilverStripe\Security\Permission;
@@ -437,7 +438,7 @@ class MenuSet extends DataObject implements PermissionProvider, CMSPreviewable
 
         try {
             $this->publishUnpublishedMenus();
-        } catch (Exception $e) {
+        } catch (\Exception $e) {
             DB::alteration_message(sprintf(
                 "Error publishing menus: %s",
                 $e->getMessage()
@@ -472,13 +473,20 @@ class MenuSet extends DataObject implements PermissionProvider, CMSPreviewable
                 continue;
             }
 
-            $set->ensureVersionExists();
+            try {
+                $set->ensureVersionExists();
 
-            foreach ($set->getAllMenuItems() as $item) {
-                $item->ensureVersionExists();
+                foreach ($set->getAllMenuItems() as $item) {
+                    $item->ensureVersionExists();
+                }
+
+                $set->publishRecursive();
+            } catch (ValidationException $e) {
+                // A duplicate name, left over from before names were unique, fails validation on
+                // write. Skip that menu so dev/build can finish and the others still publish.
+                continue;
             }
 
-            $set->publishRecursive();
             $published++;
         }
 
