@@ -435,7 +435,14 @@ class MenuSet extends DataObject implements PermissionProvider, CMSPreviewable
             ), 'created');
         }
 
-        $this->publishUnpublishedMenus();
+        try {
+            $this->publishUnpublishedMenus();
+        } catch (Exception $e) {
+            DB::alteration_message(sprintf(
+                "Error publishing menus: %s",
+                $e->getMessage()
+            ), 'error');
+        }
     }
 
 
