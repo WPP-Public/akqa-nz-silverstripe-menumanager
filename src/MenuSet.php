@@ -448,17 +448,11 @@ class MenuSet extends DataObject implements PermissionProvider, CMSPreviewable
 
 
     /**
-     * Publish any menu that is not fully live yet.
+     * Publish rows written before menus became versioned in 5.1.
      *
-     * Menus became versioned in 5.1. Two things have to happen for an existing site to keep
-     * working after that upgrade:
-     *
-     *  - rows written before versioning have Version 0 and no version history at all. Publishing
-     *    compares the draft and live version numbers, so 0 against 0 reads as "no change" and
-     *    publishing would quietly do nothing. Writing the record once gives it version 1.
-     *  - the menu is then published recursively, which takes its items with it.
-     *
-     * Safe to run repeatedly: menus that are already live are left alone.
+     * Those rows have Version 0 and no version history. Publishing compares draft and live version
+     * numbers, so 0 against 0 reads as "no change". Writing the record once gives it a version.
+     * Only that record is published, leaving unrelated draft changes alone.
      */
     protected function publishUnpublishedMenus(): int
     {
@@ -469,18 +463,31 @@ class MenuSet extends DataObject implements PermissionProvider, CMSPreviewable
         $published = 0;
 
         foreach (Versioned::get_by_stage(MenuSet::class, Versioned::DRAFT) as $set) {
-            if (!$set->needsInitialPublish()) {
+            $setNeedsVersion = (int) $set->getField('Version') === 0;
+
+            // Respect an editor's decision to take a versioned menu off the live site.
+            if (!$setNeedsVersion && !$set->isPublished()) {
+                continue;
+            }
+
+            $records = $set->getAllMenuItems()->filter('Version', 0)->toArray();
+
+            if ($setNeedsVersion) {
+                array_unshift($records, $set);
+            }
+
+            if (!$records) {
                 continue;
             }
 
             try {
-                $set->ensureVersionExists();
-
-                foreach ($set->getAllMenuItems() as $item) {
-                    $item->ensureVersionExists();
+                foreach ($records as $record) {
+                    $record->ensureVersionExists();
                 }
 
-                $set->publishRecursive();
+                foreach ($records as $record) {
+                    $record->publishSingle();
+                }
             } catch (ValidationException $e) {
                 // A duplicate name, left over from before names were unique, fails validation on
                 // write. Skip that menu so dev/build can finish and the others still publish.
