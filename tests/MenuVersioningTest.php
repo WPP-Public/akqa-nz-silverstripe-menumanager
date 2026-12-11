@@ -12,6 +12,8 @@ use SilverStripe\Core\Config\Config;
 use SilverStripe\Core\Injector\Injector;
 use SilverStripe\Dev\SapphireTest;
 use SilverStripe\Forms\Form;
+use SilverStripe\ORM\DataObject;
+use SilverStripe\ORM\DB;
 use SilverStripe\Versioned\Versioned;
 use SilverStripe\VersionedAdmin\Forms\HistoryViewerField;
 
@@ -55,6 +57,16 @@ class MenuVersioningTest extends SapphireTest
         $set->publishRecursive();
 
         return MenuSet::get()->byID($set->ID);
+    }
+
+    private function setVersionToZero(string $class, int $id): void
+    {
+        $table = DataObject::getSchema()->tableName($class);
+
+        DB::prepared_query(
+            sprintf('UPDATE "%s" SET "Version" = 0 WHERE "ID" = ?', $table),
+            [$id]
+        );
     }
 
     public function testMenusAreVersioned(): void
@@ -190,6 +202,38 @@ class MenuVersioningTest extends SapphireTest
         $this->assertFalse(MenuSet::get()->byID($set->ID)->isPublished());
     }
 
+    public function testDevBuildDoesNotRepublishAnUnpublishedMenu(): void
+    {
+        $set = $this->publishHeader();
+        $set->doUnpublish();
+
+        MenuSet::singleton()->requireDefaultRecords();
+
+        $this->assertFalse(MenuSet::get()->byID($set->ID)->isPublished());
+    }
+
+    public function testDevBuildLeavesDraftMenuChangesUnpublished(): void
+    {
+        $set = $this->publishHeader();
+        $edited = $this->objFromFixture(MenuItem::class, 'header-1');
+        $edited->MenuTitle = 'Draft title';
+        $edited->write();
+
+        $new = MenuItem::create();
+        $new->MenuTitle = 'Not ready';
+        $new->Link = '#';
+        $new->MenuSetID = $set->ID;
+        $new->write();
+
+        MenuSet::singleton()->requireDefaultRecords();
+
+        $liveEdited = Versioned::get_by_stage(MenuItem::class, Versioned::LIVE)->byID($edited->ID);
+        $this->assertSame('Header 1', $liveEdited->MenuTitle);
+        $this->assertNull(
+            Versioned::get_by_stage(MenuItem::class, Versioned::LIVE)->byID($new->ID)
+        );
+    }
+
     public function testADefaultSetCannotBeUnpublished(): void
     {
         Config::modify()->set(MenuSet::class, 'default_sets', ['Header']);
@@ -313,6 +357,47 @@ class MenuVersioningTest extends SapphireTest
             $set->ensureVersionExists(),
             'A record that already has a version is left alone'
         );
+    }
+
+    public function testDevBuildMigratesAndPublishesOnlyVersionZeroRecords(): void
+    {
+        $set = $this->publishHeader();
+        $edited = $this->objFromFixture(MenuItem::class, 'header-1');
+        $edited->MenuTitle = 'Draft title';
+        $edited->write();
+
+        $legacy = MenuItem::create();
+        $legacy->MenuTitle = 'Legacy link';
+        $legacy->Link = '#';
+        $legacy->MenuSetID = $set->ID;
+        $legacy->write();
+        $this->setVersionToZero(MenuItem::class, $legacy->ID);
+
+        MenuSet::singleton()->requireDefaultRecords();
+
+        $liveEdited = Versioned::get_by_stage(MenuItem::class, Versioned::LIVE)->byID($edited->ID);
+        $this->assertSame('Header 1', $liveEdited->MenuTitle);
+        $this->assertNotNull(
+            Versioned::get_by_stage(MenuItem::class, Versioned::LIVE)->byID($legacy->ID)
+        );
+        $this->assertGreaterThan(0, (int) MenuItem::get()->byID($legacy->ID)->getField('Version'));
+    }
+
+    public function testDevBuildMigratesALegacyMenuAndItsLegacyItems(): void
+    {
+        $set = $this->header();
+        $this->setVersionToZero(MenuSet::class, $set->ID);
+
+        foreach ($set->getAllMenuItems() as $item) {
+            $this->setVersionToZero(MenuItem::class, $item->ID);
+        }
+
+        MenuSet::singleton()->requireDefaultRecords();
+
+        $this->assertTrue(MenuSet::get()->byID($set->ID)->isPublished());
+        $liveItems = Versioned::get_by_stage(MenuItem::class, Versioned::LIVE)
+            ->filter('MenuSetID', $set->ID);
+        $this->assertCount(3, $liveItems);
     }
 
     public function testHistoryIsAvailableForAMenu(): void
