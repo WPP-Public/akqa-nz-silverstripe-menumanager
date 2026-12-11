@@ -429,7 +429,9 @@ class MenuVersioningTest extends SapphireTest
 
     public function testTheMenuPickerMarksDrafts(): void
     {
-        $draft = $this->header();
+        $draft = MenuSet::create();
+        $draft->Name = 'UnpublishedMenu';
+        $draft->write();
         $this->assertStringContainsString('draft', $draft->getMenuAdminTitle());
 
         $published = $this->publishHeader();
